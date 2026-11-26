@@ -1,0 +1,29 @@
+Dimobox Bridge — автор Dimobox / author Dimobox
+
+Telegram: https://t.me/dimobox_official
+YouTube: https://youtube.com/@dimoboxtutorials
+Boosty: https://boosty.to/dimobox
+
+=== РУССКИЙ ===
+
+1. Что это. Dimobox Bridge — Android-приложение для доступа к устройствам своей частной сети (Tailscale, ZeroTier, сеть, совместимая с Radmin VPN) через локальные порты. Приложение распространяется бесплатно. Распространять его разрешается только без изменений, с указанием автора и ссылок выше.
+
+2. Не связано с другими сервисами. Dimobox Bridge — независимая программа. Она не связана с Tailscale Inc., ZeroTier Inc., Famatech Corp. и разработчиками Happ, не одобрена и не поддерживается ими. Tailscale, ZeroTier, Radmin и Happ — товарные знаки их владельцев. Названия упоминаются только для описания совместимости. Все товарные знаки принадлежат их владельцам.
+
+3. Ваша ответственность. Используйте приложение только со своими сетями и устройствами или с теми, к которым вам разрешён доступ, и соблюдайте условия используемых сервисов и законы своей страны. Вы сами отвечаете за то, как используете приложение.
+
+4. Сторонние компоненты. Список компонентов и их лицензий — в файле THIRD_PARTY_NOTICES.txt и в самом приложении (кнопка «Лицензии»).
+
+5. Без гарантий. Приложение предоставляется «как есть», без каких-либо гарантий. Автор не отвечает за любой ущерб, потерю данных или претензии третьих лиц, возникшие из-за использования приложения.
+
+=== ENGLISH ===
+
+1. What it is. Dimobox Bridge is an Android app for reaching devices in your own private network (Tailscale, ZeroTier, a Radmin VPN–compatible network) through local ports. It is free. You may redistribute it only unmodified, with the author and the links above.
+
+2. Not affiliated. Dimobox Bridge is an independent program. It is not affiliated with, endorsed, sponsored or supported by Tailscale Inc., ZeroTier Inc., Famatech Corp. or the Happ developers. Tailscale, ZeroTier, Radmin and Happ are trademarks of their owners. Names are used only to describe compatibility. All trademarks belong to their owners.
+
+3. Your responsibility. Use the app only with your own networks and devices or those you are allowed to access, and follow the terms of the services you use and the laws of your country. You are responsible for how you use the app.
+
+4. Third-party components. See THIRD_PARTY_NOTICES.txt and the "Licenses" button in the app.
+
+5. No warranty. The app is provided "as is", without warranty of any kind. The author is not liable for any damage, data loss or third-party claims arising from its use.
