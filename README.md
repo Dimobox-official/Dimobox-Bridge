@@ -54,7 +54,7 @@ Download the latest `DimoboxBridge-<version>.apk` from [Releases](../../releases
 ## Сборка из исходников / Build from source
 
 1. Получите зависимости из точных коммитов: git submodule update --init --recursive.
-2. Установите JDK 17, Android SDK 34, NDK 27.2.12479018 и CMake 3.22.1. Настройте ANDROID_HOME и установите Go 1.27.3.
+2. Установите JDK 17, Android SDK 34, NDK 27.2.12479018 и CMake 3.22.1. Настройте ANDROID_HOME, добавьте папку bin вашего JDK в PATH и установите Go 1.27.3.
 3. Установите Go Mobile командами go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca и go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca. Добавьте Go bin в PATH.
 4. Создайте app/libs. Из каталога tsbridge выполните gomobile bind -target=android/arm64 -androidapi 26 -o ../app/libs/tsbridge.aar . Затем из корня проекта запустите .\gradlew.bat assembleDebug.
 
