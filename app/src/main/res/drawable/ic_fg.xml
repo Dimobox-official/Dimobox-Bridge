@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- верх -->
+    <path android:pathData="M54,30 L74.8,42 L54,54 L33.2,42 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="54" android:startY="30" android:endX="54" android:endY="54" android:startColor="#BEAAFF" android:endColor="#785CE7" /></aapt:attr>
+    </path>
+    <!-- лево -->
+    <path android:pathData="M33.2,42 L54,54 L54,78 L33.2,66 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="44" android:startY="42" android:endX="44" android:endY="78" android:startColor="#00CEAA" android:endColor="#006E78" /></aapt:attr>
+    </path>
+    <!-- право -->
+    <path android:pathData="M54,54 L74.8,42 L74.8,66 L54,78 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="64" android:startY="42" android:endX="64" android:endY="78" android:startColor="#28AAFF" android:endColor="#1E3CAA" /></aapt:attr>
+    </path>
+    <path android:strokeColor="#F0F4FF" android:strokeWidth="1.4" android:strokeLineJoin="round"
+        android:pathData="M54,30 L74.8,42 L74.8,66 L54,78 L33.2,66 L33.2,42 Z M33.2,42 L54,54 L74.8,42 M54,54 L54,78" />
+    <path android:fillColor="#FFFFFF" android:pathData="M54,51.6 a2.4,2.4 0 1,0 0.01,0 Z" />
+</vector>

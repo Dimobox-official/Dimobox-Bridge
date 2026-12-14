@@ -4,8 +4,8 @@
 
 **[⬇ Скачать последнюю версию](../../releases/latest)** (файл `DimoboxBridge-<версия>.apk`)
 
-> Приложение бесплатное, исходный код закрыт. На GitHub выкладываются только готовые APK.
-> Независимая программа: не связана с Tailscale Inc., ZeroTier Inc., Famatech (Radmin VPN) и разработчиками Happ и не одобрена ими. Названия упоминаются только для описания совместимости. Подробности в [LICENSE.txt](LICENSE.txt).
+> Исходный код опубликован 14 декабря 2026 года. Готовые сборки находятся во вкладке Releases.
+> Независимая программа: не связана с Tailscale Inc., ZeroTier Inc., Famatech (Radmin VPN) и разработчиками Happ и не одобрена ими. Названия упоминаются только для описания совместимости. Подробности в [LICENSE](LICENSE).
 
 ## Что умеет
 
@@ -41,7 +41,7 @@
 
 **Play and work over a LAN through the internet, on Android.** Tailscale, ZeroTier and a Radmin VPN–compatible network are built in and run without taking the VPN slot, so the bridge works together with the Happ VPN client. Devices in your network are reached through local ports (`127.0.0.1:port`) and an optional SOCKS5 proxy.
 
-Download the latest `DimoboxBridge-<version>.apk` from [Releases](../../releases/latest). Requires Android 8.0+ (arm64). Free, closed source; only APKs are published here. Not affiliated with Tailscale Inc., ZeroTier Inc., Famatech or the Happ developers. See [LICENSE.txt](LICENSE.txt) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+Download the latest `DimoboxBridge-<version>.apk` from [Releases](../../releases/latest). Requires Android 8.0+ (arm64). Source code published on December 14, 2026. Prebuilt packages are available under Releases. Not affiliated with Tailscale Inc., ZeroTier Inc., Famatech or the Happ developers. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 ---
 
@@ -50,3 +50,12 @@ Download the latest `DimoboxBridge-<version>.apk` from [Releases](../../releases
 - 📢 Telegram: [t.me/dimobox_official](https://t.me/dimobox_official)
 - ▶️ YouTube: [@dimoboxtutorials](https://youtube.com/@dimoboxtutorials)
 - ❤️ Поддержать на Boosty / support: [boosty.to/dimobox](https://boosty.to/dimobox)
+
+## Сборка из исходников / Build from source
+
+1. Получите зависимости из точных коммитов: git submodule update --init --recursive.
+2. Установите JDK 17, Android SDK 34, NDK 27.2.12479018 и CMake 3.22.1. Настройте ANDROID_HOME и установите Go 1.27.3.
+3. Установите Go Mobile командами go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca и go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca. Добавьте Go bin в PATH.
+4. Создайте app/libs. Из каталога tsbridge выполните gomobile bind -target=android/arm64 -androidapi 26 -o ../app/libs/tsbridge.aar . Затем из корня проекта запустите .\gradlew.bat assembleDebug.
+
+Библиотека ZeroTier поставляется из закреплённого upstream-репозитория, где находится её лицензия. Условия OpenRad находятся в [OPENRAD-LICENSE.txt](OPENRAD-LICENSE.txt). Другие уведомления включены в [файл лицензий приложения](app/src/main/assets/licenses.txt). [Авторство / Attribution](CONTRIBUTING.md).
