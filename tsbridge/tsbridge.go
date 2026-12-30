@@ -1,6 +1,6 @@
 // Package tsbridge — встроенный userspace-Tailscale для Dimobox Bridge.
 // VPN-слот не занимает: доступ к узлам tailnet идёт через локальные TCP-порты.
-// Собственный трафик идёт обычными сокетами, поэтому, если Happ включён в режиме VPN, он проходит через Happ.
+// Обычные сокеты следуют маршрутам Android, включая действующий для приложения VPN.
 package tsbridge
 
 import (
@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -25,7 +24,7 @@ import (
 var (
 	mu       sync.Mutex
 	srv      *tsnet.Server
-	forwards = map[int]net.Listener{}
+	forwards = map[int]forward{}
 	starting bool
 
 	socksLn   net.Listener
@@ -35,8 +34,8 @@ var (
 	ifaceMu sync.Mutex
 	ifaces  []netmon.Interface
 
-	logMu   sync.Mutex
-	logBuf  []string
+	logMu  sync.Mutex
+	logBuf []string
 )
 
 // logf пишет в кольцевой буфер — его показывает экран «Журнал».
@@ -138,8 +137,8 @@ func Stop() {
 		socksLn.Close()
 		socksLn, socksPort = nil, 0
 	}
-	for p, l := range forwards {
-		l.Close()
+	for p, f := range forwards {
+		f.stop()
 		delete(forwards, p)
 	}
 	if srv != nil {
@@ -218,22 +217,64 @@ func Status() string {
 	return string(b)
 }
 
-// Forward слушает 127.0.0.1:localPort и пересылает соединения на target ("host:port") в tailnet.
-func Forward(localPort int, target string) error {
+type forward struct {
+	net.Listener
+	target string
+	cancel context.CancelFunc
+}
+
+func (f forward) stop() {
+	f.cancel()
+	f.Close()
+}
+
+// ConfigurePorts applies a JSON map of local ports to targets and an optional
+// SOCKS port. Unchanged listeners keep accepting traffic throughout an edit.
+func ConfigurePorts(targetsJSON string, socks int) error {
+	var targets map[int]string
+	if err := json.Unmarshal([]byte(targetsJSON), &targets); err != nil {
+		return err
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if srv == nil {
 		return errors.New("не запущен")
 	}
-	if l, ok := forwards[localPort]; ok {
-		l.Close()
-		delete(forwards, localPort)
+	for port, f := range forwards {
+		if target, ok := targets[port]; !ok || f.target != target {
+			f.stop()
+			delete(forwards, port)
+		}
 	}
+	if socksLn != nil && socks != socksPort {
+		socksLn.Close()
+		socksLn, socksPort = nil, 0
+	}
+	var errs []error
+	for port, target := range targets {
+		if _, ok := forwards[port]; ok {
+			continue
+		}
+		if err := startForward(port, target); err != nil {
+			errs = append(errs, fmt.Errorf("порт %d: %w", port, err))
+		}
+	}
+	if socks > 0 && socksLn == nil {
+		if err := startSocks(socks); err != nil {
+			errs = append(errs, fmt.Errorf("SOCKS5 :%d: %w", socks, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Called with mu held.
+func startForward(localPort int, target string) error {
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
 	if err != nil {
 		return err
 	}
-	forwards[localPort] = l
+	ctx, cancel := context.WithCancel(context.Background())
+	forwards[localPort] = forward{l, target, cancel}
 	logf("проброс 127.0.0.1:%d → %s", localPort, target)
 	s := srv
 	go func() {
@@ -242,7 +283,7 @@ func Forward(localPort int, target string) error {
 			if err != nil {
 				return
 			}
-			go pipe(s, c, target)
+			go pipe(ctx, s, c, target)
 		}
 	}()
 	return nil
@@ -261,17 +302,8 @@ func isTailnet(host string) bool {
 	return !strings.Contains(host, ".") || strings.HasSuffix(strings.TrimSuffix(host, "."), ".ts.net")
 }
 
-// StartSocks поднимает SOCKS5 на 127.0.0.1:port: tailnet — через Tailscale, остальное — обычными сокетами (то есть через Happ).
-func StartSocks(port int) error {
-	mu.Lock()
-	defer mu.Unlock()
-	if srv == nil {
-		return errors.New("не запущен")
-	}
-	if socksLn != nil {
-		socksLn.Close()
-		socksLn, socksPort = nil, 0
-	}
+// Called with mu held. Tailnet traffic uses tsnet, other traffic follows Android routing.
+func startSocks(port int) error {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
@@ -298,27 +330,11 @@ func StartSocks(port int) error {
 	return nil
 }
 
-func StopSocks() {
-	mu.Lock()
-	defer mu.Unlock()
-	if socksLn != nil {
-		socksLn.Close()
-		socksLn, socksPort = nil, 0
-	}
-}
-
-func ClearForwards() {
-	mu.Lock()
-	defer mu.Unlock()
-	for p, l := range forwards {
-		l.Close()
-		delete(forwards, p)
-	}
-}
-
-func pipe(s *tsnet.Server, c net.Conn, target string) {
+func pipe(parent context.Context, s *tsnet.Server, c net.Conn, target string) {
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	stopClient := context.AfterFunc(parent, func() { c.Close() })
+	defer stopClient()
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	r, err := s.Dial(ctx, "tcp", target)
 	cancel()
 	if err != nil {
@@ -327,8 +343,7 @@ func pipe(s *tsnet.Server, c net.Conn, target string) {
 	}
 	logf("проброс → %s: подключено", target)
 	defer r.Close()
-	done := make(chan struct{}, 2)
-	go func() { io.Copy(r, c); done <- struct{}{} }()
-	go func() { io.Copy(c, r); done <- struct{}{} }()
-	<-done
+	stopRemote := context.AfterFunc(parent, func() { r.Close() })
+	defer stopRemote()
+	relayTCP(c, r)
 }

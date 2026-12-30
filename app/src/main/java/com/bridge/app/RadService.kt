@@ -63,10 +63,9 @@ class RadService : Service() {
     private fun startEngine() {
         try {
             val wifi = WifiNetworkPolicy(this)
-            // Without socket protection, ordinary transport sockets follow Android's default
-            // network (including Happ). When Happ is selected, use Radmin's relay path.
-            val useHapp = getSharedPreferences("bridge", MODE_PRIVATE).getBoolean("useHapp", true)
-            val config = EngineConfig(nodeName = "dimobox-bridge", forceRelay = useHapp, outgoingBroadcasts = false)
+            // Сохраняем режим ретрансляции для всех внешних VPN-клиентов.
+            val requireVpn = getSharedPreferences("bridge", MODE_PRIVATE).requiresVpn()
+            val config = EngineConfig(nodeName = "dimobox-bridge", forceRelay = requireVpn, outgoingBroadcasts = false)
             val session = Engine(config, RadIdentityStore(applicationContext), object : EngineListener {
                 override fun onState(state: EngineState) {
                     publish { copy(engine = state) }
@@ -201,7 +200,7 @@ class RadService : Service() {
         val stop = PendingIntent.getService(this, NOTIFICATION_ID,
             Intent(this, RadService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Dimobox Bridge")
+            .setContentTitle("Dimobox Bridge ${BuildConfig.VERSION_NAME}")
             .setContentText("Работает мост Radmin VPN")
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setContentIntent(open)

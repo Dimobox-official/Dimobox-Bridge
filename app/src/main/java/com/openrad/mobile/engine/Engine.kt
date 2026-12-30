@@ -856,6 +856,8 @@ class Engine(
         private fun writeLoop(ch: PeerChannel) {
             var heartbeat = now() + 15_000
             var sequence = 0L
+            // Reuse storage per TCP writer, without waiting to fill a batch.
+            val frames = if (ch.batches) ArrayList<OutFrame>(32) else null
             while (!stop.get() && running.get()) {
                 val t = now()
                 val p = probe.get()
@@ -878,9 +880,8 @@ class Engine(
                 if (t - lastRx > 65_000) throw IOException("peer stopped answering keepalives")
                 val wait = minOf(heartbeat - t, if (probe.get() != null) 20L else 200L).coerceAtLeast(1)
                 var frame = tx.poll(wait, TimeUnit.MILLISECONDS) ?: continue
-                if (ch.batches) {
+                if (frames != null) {
                     // TCP never drops: the frames already queued (up to 32) leave in one write.
-                    val frames = ArrayList<OutFrame>(minOf(32, 1 + tx.size))
                     var bytes = 0L
                     while (true) {
                         frames.add(frame)
@@ -888,9 +889,10 @@ class Engine(
                         if (frames.size >= 32) break
                         frame = tx.poll() ?: break
                     }
-                    ch.sendFrames(frames)
+                    if (frames.size == 1) ch.sendFrame(frames[0]) else ch.sendFrames(frames)
                     sentFrames.addAndGet(frames.size.toLong())
                     sentBytes.addAndGet(bytes)
+                    frames.clear()
                     continue
                 }
                 var batch = 0

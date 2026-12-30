@@ -23,13 +23,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.openrad.mobile.engine.EngineState
 import com.openrad.mobile.engine.Ip
 import com.openrad.mobile.engine.LinkState
@@ -52,12 +56,15 @@ class MainActivity : ComponentActivity() {
                 Screen(vm, onCopy = ::copy)
             }
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        vm.refreshPackages()
-        vm.advance()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                vm.refreshPackages()
+                while (true) {
+                    vm.poll()
+                    delay(if (vm.state.value.running) 1000L else 2000L)
+                }
+            }
+        }
     }
 
     private fun copy(text: String) {
@@ -74,14 +81,20 @@ private fun Screen(vm: BridgeViewModel, onCopy: (String) -> Unit) {
             .verticalScroll(rememberScrollState()).systemBarsPadding().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Dimobox Bridge", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("Happ + Tailscale / ZeroTier / Radmin VPN", color = Muted)
+        Text("Dimobox Bridge ${BuildConfig.VERSION_NAME}", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Tailscale · ZeroTier · Radmin VPN", color = Muted)
 
-        PowerButton(s, onClick = { if (s.canDisconnect) vm.disconnect() else vm.connect(authKey) })
+        PowerButton(s, onClick = {
+            when {
+                s.waitingForVpn -> vm.cancelVpnWait()
+                s.canDisconnect -> vm.disconnect()
+                else -> vm.connect(authKey)
+            }
+        })
 
         Text(s.step, color = Color.White, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            if (s.useHapp) Chip("Happ VPN", s.vpnUp)
+            if (s.requireVpn || s.vpnUp) Chip("Системный VPN", s.vpnUp)
             if (s.mesh == Mesh.TAILSCALE) Chip("Tailscale", s.ts.state == "Running")
             if (s.mesh == Mesh.ZEROTIER) Chip("ZeroTier", s.meshOk)
             if (s.mesh == Mesh.RADMIN) Chip("Radmin VPN", s.meshOk)
@@ -92,11 +105,10 @@ private fun Screen(vm: BridgeViewModel, onCopy: (String) -> Unit) {
             FilledTonalButton({ vm.requestBatteryExemption() }, Modifier.fillMaxWidth()) { Text("Разрешить работу в фоне") }
         }
 
-        Section("Что комбинируем") {
-            AppRow(Icons.Default.Lock, "Happ", "VPN-клиент · режим VPN", s.happPkg,
-                trailing = { Switch(s.useHapp, vm::setUseHapp) }, onOpen = { vm.open(s.happPkg) })
+        Section("Подключение") {
+            VpnPicker(vm, s)
             HorizontalDivider(color = Bg)
-            Text("Mesh-сеть (встроенная, без VPN)", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Text("Встроенная сеть", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             Segmented(s.mesh, vm::setMesh)
         }
 
@@ -106,9 +118,9 @@ private fun Screen(vm: BridgeViewModel, onCopy: (String) -> Unit) {
 
         Section("Как это работает") {
             Text(
-                "Tailscale, ZeroTier и Radmin VPN встроены в Dimobox Bridge. Если включён Happ, " +
-                    "трафик моста идёт через его VPN. Устройства сети доступны через локальные TCP-порты: " +
-                    "например, в RVNC подключайтесь к 127.0.0.1:5900.",
+                "Мост использует сеть Android и не занимает слот VPN. Чтобы трафик шёл через VPN, " +
+                    "включите режим VPN в клиенте и убедитесь, что Dimobox Bridge не в исключениях. " +
+                    "Для доступа к устройству добавьте проброс порта. Например, в RVNC откройте 127.0.0.1:5900.",
                 color = Muted, fontSize = 13.sp, lineHeight = 18.sp,
             )
         }
@@ -167,7 +179,7 @@ private fun TailscaleSection(vm: BridgeViewModel, s: UiState, authKey: String, o
         if (s.ts.state == "NeedsLogin" && s.ts.authUrl.isNotEmpty())
             Button({ vm.openUrl(s.ts.authUrl) }, Modifier.fillMaxWidth()) { Text("Войти в Tailscale") }
         if (s.ts.state == "Stopped") OutlinedTextField(authKey, onKey, label = { Text("Auth key (необязательно)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth())
+            singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
 
         if (s.ts.peers.isNotEmpty()) {
             Text("Устройства — нажмите, чтобы выбрать", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
@@ -202,8 +214,9 @@ private fun SocksEditor(vm: BridgeViewModel, s: UiState) {
         Switch(on, { enable -> vm.setSocks(if (enable) portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: 1080 else 0) })
     }
     if (on) {
+        val listening = s.ts.socksActive == s.socksPort && portText.toIntOrNull() == s.socksPort
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (s.ts.socksActive == s.socksPort) Mint else Color(0xFF555C70)))
+            Box(Modifier.size(8.dp).clip(CircleShape).background(if (listening) Mint else Color(0xFF555C70)))
             Spacer(Modifier.width(10.dp))
             OutlinedTextField(portText, {
                 portText = it.filter(Char::isDigit).take(5)
@@ -212,12 +225,13 @@ private fun SocksEditor(vm: BridgeViewModel, s: UiState) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton({ vm.addTelegramProxy(s.socksPort) }, Modifier.weight(1f)) { Text("В Telegram") }
-            FilledTonalButton({ clip.setText(androidx.compose.ui.text.AnnotatedString("127.0.0.1:${s.socksPort}")) }, Modifier.weight(1f)) { Text("Копировать") }
+            FilledTonalButton({ vm.addTelegramProxy(s.socksPort) }, Modifier.weight(1f), enabled = listening) { Text("В Telegram") }
+            FilledTonalButton({ clip.setText(androidx.compose.ui.text.AnnotatedString("127.0.0.1:${s.socksPort}")) }, Modifier.weight(1f), enabled = listening) { Text("Копировать") }
         }
         Text(
-            "Укажите 127.0.0.1:${s.socksPort} как SOCKS5 в приложении (Firefox, Telegram, Termux, SSH-клиенты). " +
-                "Адреса 100.x и имена устройств пойдут через Tailscale, всё остальное — через Happ.",
+            if (listening) "Укажите 127.0.0.1:${s.socksPort} как SOCKS5 в приложении. " +
+                "Адреса и имена устройств Tailscale пойдут через мост, остальное — по маршрутам Android."
+            else "Запустите Tailscale и выберите свободный порт от 1024 до 65535. У другой версии моста должен быть свой порт.",
             color = Muted, fontSize = 12.sp, lineHeight = 16.sp,
         )
     }
@@ -360,7 +374,7 @@ private fun PowerButton(s: UiState, onClick: () -> Unit) {
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(if (s.connected) Icons.Default.Check else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(48.dp))
-                Text(if (s.canDisconnect) "Отключить" else if (s.running) "Далее" else "Подключить", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(s.buttonText, color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -399,19 +413,45 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 }
 
 @Composable
-private fun AppRow(icon: ImageVector, name: String, sub: String, pkg: String?, trailing: @Composable () -> Unit = {}, onOpen: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen).padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Violet.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Violet)
-        }
-        Spacer(Modifier.width(12.dp))
+private fun VpnPicker(vm: BridgeViewModel, s: UiState) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(name, color = Color.White, fontWeight = FontWeight.Medium)
-            Text(if (pkg != null) sub else "не установлено", color = if (pkg != null) Muted else Color(0xFFE17055), fontSize = 12.sp)
+            Text("Ждать VPN перед запуском", color = Color.White, fontWeight = FontWeight.Medium)
+            Text(if (s.requireVpn) "Клиент для открытия" else "Запуск без проверки VPN",
+                color = Muted, fontSize = 12.sp)
         }
-        trailing()
+        Switch(s.requireVpn, vm::setRequireVpn)
     }
+    if (!s.requireVpn) return
+    for (pair in VpnClient.entries.chunked(2)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEach { client ->
+                val selected = s.client == client
+                FilterChip(
+                    selected = selected,
+                    onClick = { vm.selectClient(client) },
+                    label = { Text(client.title, fontWeight = FontWeight.Medium) },
+                    leadingIcon = if (selected) {
+                        { Icon(Icons.Default.Check, null, Modifier.size(18.dp)) }
+                    } else null,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Violet, selectedLabelColor = Color.White,
+                        selectedLeadingIconColor = Color.White, labelColor = Color.White,
+                    ),
+                )
+            }
+        }
+    }
+    if (s.client in s.installed) {
+        FilledTonalButton(vm::openClient, Modifier.fillMaxWidth()) { Text("Открыть ${s.client.title}") }
+    } else {
+        Text("${s.client.title} не найден на устройстве", color = Amber, fontSize = 13.sp)
+        OutlinedButton({ vm.openUrl("https://play.google.com/store/apps/details?id=${s.client.packageId}") },
+            Modifier.fillMaxWidth()) { Text("${s.client.title} в Google Play", color = Color.White) }
+    }
+    if (s.vpnUp) Text("VPN уже активен. Выбор клиента не переключает текущее соединение.",
+        color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
 }
 
 @Composable

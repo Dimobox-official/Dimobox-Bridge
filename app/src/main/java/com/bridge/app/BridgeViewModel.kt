@@ -3,7 +3,6 @@ package com.bridge.app
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -13,6 +12,7 @@ import com.openrad.mobile.engine.EngineState
 import com.openrad.mobile.engine.Ip
 import com.openrad.mobile.engine.Protocol
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -23,11 +23,6 @@ import kotlin.concurrent.thread
 
 /** Mesh-движки встроены и используют обычные сокеты. */
 enum class Mesh { NONE, TAILSCALE, ZEROTIER, RADMIN }
-
-/** Внешнее приложение: известные package name + подсказка для поиска по названию. */
-data class AppSpec(val title: String, val packages: List<String>, val labelHint: String)
-
-val HAPP = AppSpec("Happ", listOf("com.happproxy"), "happ")
 
 data class Peer(val name: String, val ip: String, val os: String, val online: Boolean)
 
@@ -42,9 +37,10 @@ data class TsState(
 )
 
 data class UiState(
-    val useHapp: Boolean = true,
+    val requireVpn: Boolean = true,
     val mesh: Mesh = Mesh.TAILSCALE,
-    val happPkg: String? = null,
+    val client: VpnClient = VpnClient.HAPP,
+    val installed: Set<VpnClient> = emptySet(),
     val vpnUp: Boolean = false,
     val ts: TsState = TsState(),
     val zt: ZtState = ZtState(),
@@ -60,18 +56,32 @@ data class UiState(
     val ztForwards: List<Fwd> = emptyList(),
     val radForwards: List<Fwd> = emptyList(),
     val running: Boolean = false,
+    val waitingForVpn: Boolean = false,
     val error: String? = null,
     val step: String = "Выберите комбинацию и нажмите «Подключить»",
 ) {
-    val happOk get() = !useHapp || vpnUp
+    val vpnOk get() = !requireVpn || vpnUp
     val meshOk get() = when (mesh) {
         Mesh.TAILSCALE -> ts.state == "Running"
         Mesh.ZEROTIER -> zt.ready && zt.ip.isNotEmpty()
         Mesh.RADMIN -> rad.ready && rad.engine.phase == EngineState.Phase.ONLINE
         Mesh.NONE -> true
     }
-    val connected get() = (useHapp || mesh != Mesh.NONE) && happOk && meshOk
-    val canDisconnect get() = connected || mesh == Mesh.RADMIN && rad.running
+    val connected get() = (requireVpn || mesh != Mesh.NONE) && vpnOk && meshOk
+    val connectedStep get() = if (mesh == Mesh.NONE) "Системный VPN активен" else "Мост активен"
+    val buttonText get() = when {
+        waitingForVpn -> "Отменить"
+        mesh == Mesh.NONE && connected -> "Настройки VPN"
+        canDisconnect -> "Отключить"
+        running -> "Далее"
+        else -> "Подключить"
+    }
+    val canDisconnect get() = connected || when (mesh) {
+        Mesh.TAILSCALE -> ts.state != "Stopped"
+        Mesh.ZEROTIER -> zt.running
+        Mesh.RADMIN -> rad.running
+        Mesh.NONE -> false
+    }
     val ztNetworkValid get() = ztNetwork.length == 16 && ztNetwork.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
 }
 
@@ -79,10 +89,13 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context get() = getApplication()
     private val prefs = app.getSharedPreferences("bridge", Context.MODE_PRIVATE)
     private var openedAuthUrl = ""
+    private var waitTimeout: Job? = null
+    private var pendingAuthKey = ""
 
     val state = MutableStateFlow(
         UiState(
-            useHapp = prefs.getBoolean("useHapp", true),
+            requireVpn = prefs.requiresVpn(),
+            client = VpnClient.fromPackage(prefs.getString("vpnClient", null)),
             mesh = Mesh.valueOf(prefs.getString("mesh", Mesh.TAILSCALE.name)!!),
             ztNetwork = prefs.getString("ztNetwork", "")!!,
             rad = RadService.state.value,
@@ -96,8 +109,6 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     init {
-        refreshPackages()
-        viewModelScope.launch { while (true) { poll(); delay(2000) } }
         viewModelScope.launch {
             RadService.state.collect { rad ->
                 state.update { s ->
@@ -105,7 +116,7 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
                     when {
                         rad.engine.phase == EngineState.Phase.ERROR ->
                             s.copy(rad = rad, running = false, step = "Не удалось подключить Radmin VPN", error = rad.error)
-                        s.running && rad.ready && s.happOk ->
+                        s.running && rad.ready && s.vpnOk ->
                             s.copy(rad = rad, running = false, step = "Мост активен", error = rad.error)
                         else -> s.copy(rad = rad, error = rad.error)
                     }
@@ -114,9 +125,34 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setUseHapp(v: Boolean) = save { copy(useHapp = v) }
+    fun setRequireVpn(enabled: Boolean) {
+        cancelWait()
+        save { copy(requireVpn = enabled, running = false, step = "Настройки VPN сохранены") }
+    }
+
+    fun selectClient(value: VpnClient) {
+        if (state.value.client == value) return
+        cancelWait()
+        save { copy(client = value, running = false,
+            step = if (vpnUp) "Системный VPN уже активен. Для смены откройте ${value.title}"
+                   else "Выбран клиент ${value.title}") }
+    }
+
+    private fun cancelWait() {
+        waitTimeout?.cancel()
+        waitTimeout = null
+        pendingAuthKey = ""
+        state.update { it.copy(waitingForVpn = false) }
+    }
+
+    fun cancelVpnWait() {
+        cancelWait()
+        state.update { it.copy(running = false, step = "Ожидание VPN отменено") }
+    }
+
     fun setMesh(m: Mesh) {
         if (state.value.mesh == m) return
+        cancelWait()
         if (state.value.mesh == Mesh.RADMIN) RadService.stop(ctx)
         save { copy(mesh = m, running = false, step = "Выберите комбинацию и нажмите «Подключить»", error = null) }
     }
@@ -145,7 +181,7 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
     fun setSocks(port: Int) {
         prefs.edit().putInt("tsSocks", port).apply()
         state.update { it.copy(socksPort = port) }
-        if (state.value.ts.state != "Stopped") thread { TsService.applyForwards(ctx) }
+        if (state.value.ts.state != "Stopped") TsService.refreshPorts(ctx)
     }
 
     fun addTelegramProxy(port: Int) = runCatching {
@@ -173,7 +209,8 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
     private fun save(f: UiState.() -> UiState) {
         state.update(f)
         val s = state.value
-        prefs.edit().putBoolean("useHapp", s.useHapp).putString("mesh", s.mesh.name)
+        prefs.edit().putBoolean("requireVpn", s.requireVpn).putString("vpnClient", s.client.packageId)
+            .putString("mesh", s.mesh.name)
             .putString("ztNetwork", s.ztNetwork).putString("radNetwork", s.radNetwork).apply()
     }
 
@@ -212,48 +249,68 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
             Mesh.TAILSCALE -> {
                 Forwards.save(ctx, Forwards.TS, list)
                 state.update { it.copy(tsForwards = list) }
-                if (state.value.ts.state != "Stopped") thread { TsService.applyForwards(ctx) }
+                if (state.value.ts.state != "Stopped") TsService.refreshPorts(ctx)
             }
             Mesh.NONE -> Unit
         }
     }
 
-    fun refreshPackages() = state.update {
+    fun refreshPackages() {
         val pm = ctx.getSystemService(android.os.PowerManager::class.java)
-        it.copy(happPkg = resolve(HAPP), batteryOk = pm.isIgnoringBatteryOptimizations(ctx.packageName))
+        val installed = VpnClient.entries.filterTo(mutableSetOf()) {
+            ctx.packageManager.getLaunchIntentForPackage(it.packageId) != null
+        }
+        state.update { it.copy(installed = installed, batteryOk = pm.isIgnoringBatteryOptimizations(ctx.packageName)) }
     }
 
-    /** Ищем по известным package name, иначе — по названию среди лаунчер-приложений. */
-    private fun resolve(spec: AppSpec): String? {
-        val pm = ctx.packageManager
-        spec.packages.firstOrNull { pm.getLaunchIntentForPackage(it) != null }?.let { return it }
-        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(main, PackageManager.MATCH_ALL)
-            .firstOrNull { it.loadLabel(pm).toString().lowercase().contains(spec.labelHint) && it.activityInfo.packageName != ctx.packageName }
-            ?.activityInfo?.packageName
-    }
-
-    private suspend fun poll() {
+    private fun defaultNetworkIsVpn(): Boolean {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
-        @Suppress("DEPRECATION")
-        val vpn = cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
-        val ts = withContext(Dispatchers.IO) { runCatching { parseTs(tsbridge.Tsbridge.status()) }.getOrDefault(TsState()) }
-        val zt = withContext(Dispatchers.IO) { runCatching { ZtService.state() }.getOrDefault(ZtState()) }
+        return cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    }
+
+    /** Вызывается только при открытом экране. Возврат из VPN-клиента не открывает его повторно. */
+    suspend fun poll() {
+        val mesh = state.value.mesh
+        val ts = if (mesh == Mesh.TAILSCALE) withContext(Dispatchers.IO) {
+            runCatching { parseTs(tsbridge.Tsbridge.status()) }.getOrDefault(TsState())
+        } else null
+        val zt = if (mesh == Mesh.ZEROTIER) withContext(Dispatchers.IO) {
+            runCatching { ZtService.state() }.getOrDefault(ZtState())
+        } else null
+        val vpn = defaultNetworkIsVpn()
         state.update {
-            val error = if (it.mesh == Mesh.RADMIN) it.rad.error else TsService.lastError ?: ZtService.lastError
-            it.copy(vpnUp = vpn, ts = ts, zt = zt, error = error)
+            val error = when (it.mesh) {
+                Mesh.RADMIN -> it.rad.error
+                Mesh.TAILSCALE -> TsService.lastError
+                Mesh.ZEROTIER -> ZtService.lastError
+                Mesh.NONE -> null
+            }
+            val next = it.copy(vpnUp = vpn, ts = ts ?: it.ts, zt = zt ?: it.zt, error = error)
+            when {
+                it.vpnOk && !next.vpnOk && (it.connected || it.running) ->
+                    next.copy(step = "VPN недоступен для моста. Проверьте подключение и список исключений")
+                !it.vpnOk && next.connected -> next.copy(step = next.connectedStep)
+                else -> next
+            }
+        }
+        if (state.value.waitingForVpn && vpn) {
+            val key = pendingAuthKey
+            cancelWait()
+            startMesh(key)
+            return
         }
         val s = state.value
-        if (s.running && s.connected) state.update { it.copy(running = false, step = "Мост активен") }
+        if (!s.vpnOk) return
+        if (s.running && s.connected) state.update { it.copy(running = false, step = it.connectedStep) }
         else if (s.running && s.mesh == Mesh.ZEROTIER && s.zt.running) state.update {
             it.copy(step = when {
-                !s.zt.online -> "ZeroTier выходит в сеть через Happ…"
+                !s.zt.online -> "ZeroTier выходит в сеть…"
                 !s.zt.ready -> "Разрешите узел ${s.zt.nodeId} в панели вашей сети ZeroTier (галочка Auth)"
                 else -> "Ждём IP-адрес в сети ZeroTier…"
             })
         }
         // Ссылку входа открываем один раз, дальше — кнопкой.
-        if (s.running && s.ts.state == "NeedsLogin" && s.ts.authUrl.isNotEmpty() && s.ts.authUrl != openedAuthUrl) {
+        if (s.running && s.mesh == Mesh.TAILSCALE && s.ts.state == "NeedsLogin" && s.ts.authUrl.isNotEmpty() && s.ts.authUrl != openedAuthUrl) {
             openedAuthUrl = s.ts.authUrl
             state.update { it.copy(step = "Войдите в Tailscale в браузере и вернитесь") }
             openUrl(s.ts.authUrl)
@@ -270,23 +327,32 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun connect(authKey: String = "") {
-        state.update { it.copy(running = true) }
-        advance(authKey)
+        cancelWait()
+        val vpn = defaultNetworkIsVpn()
+        state.update { it.copy(running = true, vpnUp = vpn) }
+        val s = state.value
+        if (!s.vpnOk) {
+            pendingAuthKey = if (s.mesh == Mesh.TAILSCALE) authKey else ""
+            state.update { it.copy(waitingForVpn = true, step = "Включите VPN в ${it.client.title} и вернитесь сюда") }
+            waitTimeout = viewModelScope.launch {
+                delay(120_000L)
+                cancelWait()
+                state.update { it.copy(running = false, step = "Время ожидания VPN истекло. Нажмите «Подключить» ещё раз") }
+            }
+            openClient()
+            return
+        }
+        startMesh(authKey)
     }
 
-    /** Пошаговый запуск: сначала Happ (VPN), затем встроенный mesh. Вызывается и при возврате в приложение. */
-    fun advance(authKey: String = "") = viewModelScope.launch {
-        poll()
+    private fun startMesh(authKey: String) {
         val s = state.value
-        if (!s.running) return@launch
         when {
-            !s.happOk -> {
-                state.update { it.copy(step = "Включите Happ (режим VPN) и вернитесь сюда") }
-                open(s.happPkg)
-            }
+            s.mesh == Mesh.NONE && !s.requireVpn ->
+                state.update { it.copy(running = false, step = "Выберите сеть или включите VPN") }
             s.mesh == Mesh.TAILSCALE && !s.meshOk -> {
                 if (s.ts.state == "Stopped") TsService.start(ctx, authKey)
-                state.update { it.copy(step = "Подключаем Tailscale через Happ…") }
+                state.update { it.copy(step = "Подключаем Tailscale…") }
             }
             s.mesh == Mesh.ZEROTIER && !s.meshOk -> when {
                 !s.ztNetworkValid -> state.update { it.copy(running = false, step = "Укажите Network ID ZeroTier (16 символов)") }
@@ -299,30 +365,36 @@ class BridgeViewModel(app: Application) : AndroidViewModel(app) {
                 if (!s.rad.running) RadService.start(ctx)
                 state.update { it.copy(step = "Подключаем Radmin VPN…") }
             }
-            else -> state.update { it.copy(running = false, step = "Мост активен") }
+            else -> state.update { it.copy(running = false, step = it.connectedStep) }
         }
     }
 
     fun disconnect() {
         val s = state.value
-        state.update { it.copy(running = false, step = "Отключено. Happ выключите вручную, если он больше не нужен") }
+        cancelWait()
+        state.update { it.copy(running = false, step = when {
+            s.mesh == Mesh.NONE -> "Отключите VPN в приложении, где он запущен"
+            s.vpnUp -> "Мост отключён. Системный VPN продолжает работать"
+            else -> "Мост отключён"
+        }) }
         when (s.mesh) {
             Mesh.TAILSCALE -> TsService.stop(ctx)
             Mesh.ZEROTIER -> ZtService.stop(ctx)
             Mesh.RADMIN -> RadService.stop(ctx)
-            Mesh.NONE -> open(s.happPkg)
+            Mesh.NONE -> runCatching {
+                ctx.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { openClient() }
         }
     }
 
     fun logout() = thread { runCatching { tsbridge.Tsbridge.logout() } }
 
-    fun open(pkg: String?) {
-        if (pkg == null) {
-            state.update { it.copy(step = "Приложение не установлено") }
-            return
-        }
-        ctx.packageManager.getLaunchIntentForPackage(pkg)?.let {
-            ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    fun openClient() {
+        val client = state.value.client
+        val intent = ctx.packageManager.getLaunchIntentForPackage(client.packageId)
+        if (intent == null || runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) {
+            cancelWait()
+            state.update { it.copy(running = false, step = "Не удалось открыть ${client.title}. Установите приложение или выберите другой клиент") }
         }
     }
 

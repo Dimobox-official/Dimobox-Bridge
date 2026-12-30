@@ -3,7 +3,6 @@ package tsbridge
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"strconv"
@@ -151,21 +150,7 @@ func (r *RadminStack) pipe(ctx context.Context, client net.Conn, remote tcpip.Fu
 	defer dest.Close()
 	stopDest := context.AfterFunc(ctx, func() { dest.Close() })
 	defer stopDest()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if _, err := io.Copy(dest, client); err != nil {
-			dest.Close()
-		} else {
-			dest.CloseWrite()
-		}
-	}()
-	if _, err := io.Copy(client, dest); err != nil {
-		client.Close()
-	} else {
-		client.(*net.TCPConn).CloseWrite()
-	}
-	<-done
+	relayTCP(client, dest)
 }
 
 func (r *RadminStack) RemoveForward(localPort int) {

@@ -10,17 +10,14 @@
 
     <queries>
         <package android:name="com.happproxy" />
-        <package android:name="com.tailscale.ipn" />
-        <package android:name="com.zerotier.one" />
+        <package android:name="llc.itdev.incy" />
+        <package android:name="com.v2raytun.android" />
+        <package android:name="com.mantaray.vpn" />
         <package android:name="org.telegram.messenger" />
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
     </queries>
 
     <application
-        android:label="Dimobox Bridge"
+        android:label="Dimobox Bridge 1.4"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/Theme.Bridge">

@@ -10,20 +10,23 @@ android {
     namespace = "com.bridge.app"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.dimobox.bridge"
+        // Separate install and data directory from the original GitHub release.
+        applicationId = "com.dimobox.bridge.local"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.3"
+        versionCode = 4
+        versionName = "1.4"
         ndk { abiFilters += "arm64-v8a" }
-        externalNativeBuild { cmake { arguments += "-DZTS_ENABLE_JAVA=ON" } }
+        externalNativeBuild {
+            cmake { arguments += listOf("-DZTS_ENABLE_JAVA=ON", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") }
+        }
     }
     ndkVersion = "27.2.12479018"
     // libzt (ZeroTier) собирается из исходников рядом с проектом
     externalNativeBuild { cmake { path = file("../libzt/CMakeLists.txt"); version = "3.22.1" } }
     sourceSets["main"].java.srcDir("../libzt/src/bindings/java")
     // Релизный ключ: release.jks + keystore.properties в корне проекта (храните резервную копию — без них не выпустить обновление).
-    val ksFile = rootProject.file("keystore.properties")
+    val ksFile = rootProject.file(providers.gradleProperty("bridgeKeystoreProperties").orElse("keystore.properties").get())
     val ks = Properties().apply { if (ksFile.exists()) ksFile.inputStream().use { load(it) } }
     signingConfigs {
         create("release") {
@@ -61,4 +64,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation(files("libs/tsbridge.aar"))
+    testImplementation("junit:junit:4.13.2")
 }
